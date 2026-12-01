@@ -73,6 +73,6 @@ app.get('/api/social/users/:id/counts', requireAuth, wrap(async (req, res) => {
 app.use(errorHandler);
 
 mongoose
-  .connect(process.env.MONGO_URI)
+  .connect(process.env.SOCIAL_MONGO_URI || process.env.MONGO_URI)
   .then(() => app.listen(PORT, () => console.log(`social listening on ${PORT} (${os.hostname()})`)))
   .catch((err) => { console.error('startup failed', err); process.exit(1); });

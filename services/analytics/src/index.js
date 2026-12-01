@@ -133,7 +133,7 @@ app.get('/api/analytics/stats', requireAuth, wrap(async (req, res) => {
 app.use(errorHandler);
 
 mongoose
-  .connect(process.env.MONGO_URI)
+  .connect(process.env.ANALYTICS_MONGO_URI || process.env.MONGO_URI)
   .then(() =>
     app.listen(PORT, () =>
       console.log(`analytics service listening on ${PORT} (${os.hostname()})`)

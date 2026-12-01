@@ -34,7 +34,7 @@ services:
     build: ./services/auth
     environment:
       <<: *common-env
-      MONGO_URI: mongodb://mongo:27017/auth_db
+      AUTH_MONGO_URI: mongodb://mongo:27017/auth_db
     depends_on: *infra-ready
     deploy:
       replicas: ${AUTH_REPLICAS:-2}
@@ -44,8 +44,13 @@ services:
     build: ./services/music
     environment:
       <<: *common-env
-      MONGO_URI: mongodb://mongo:27017/music_db
+      MUSIC_MONGO_URI: mongodb://mongo:27017/music_db
       AUDIO_DIR: /data/audio
+      R2_ACCOUNT_ID: ${R2_ACCOUNT_ID:-}
+      R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:-}
+      R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:-}
+      R2_BUCKET: ${R2_BUCKET:-}
+      R2_PUBLIC_BASE_URL: ${R2_PUBLIC_BASE_URL:-}
       CLOUD_NAME: ${CLOUD_NAME}
       API_KEY: ${API_KEY}
       API_SECRET: ${API_SECRET}
@@ -60,7 +65,7 @@ services:
     build: ./services/social
     environment:
       <<: *common-env
-      MONGO_URI: mongodb://mongo:27017/social_db
+      SOCIAL_MONGO_URI: mongodb://mongo:27017/social_db
     depends_on: *infra-ready
     deploy:
       replicas: ${SOCIAL_REPLICAS:-2}
@@ -70,7 +75,7 @@ services:
     build: ./services/profile
     environment:
       <<: *common-env
-      MONGO_URI: mongodb://mongo:27017/profile_db
+      PROFILE_MONGO_URI: mongodb://mongo:27017/profile_db
       SOCIAL_URL: http://social:3003
       MUSIC_URL: http://music:3002
     depends_on: *infra-ready
@@ -94,7 +99,7 @@ services:
     build: ./services/activity
     environment:
       <<: *common-env
-      MONGO_URI: mongodb://mongo:27017/activity_db
+      ACTIVITY_MONGO_URI: mongodb://mongo:27017/activity_db
       RABBITMQ_URL: amqp://${RABBITMQ_USER:-guest}:${RABBITMQ_PASS:-guest}@rabbitmq:5672
       SOCIAL_URL: http://social:3003
     depends_on:
@@ -109,7 +114,7 @@ services:
     build: ./services/analytics
     environment:
       <<: *common-env
-      MONGO_URI: mongodb://mongo:27017/analytics_db
+      ANALYTICS_MONGO_URI: mongodb://mongo:27017/analytics_db
     depends_on: *infra-ready
     deploy:
       replicas: ${ANALYTICS_REPLICAS:-2}
@@ -119,7 +124,7 @@ services:
     build: ./services/search
     environment:
       <<: *common-env
-      MONGO_URI: mongodb://mongo:27017/music_db
+      SEARCH_MONGO_URI: mongodb://mongo:27017/music_db
       PORT: 3008
     depends_on: *infra-ready
     deploy:
@@ -168,6 +173,19 @@ services:
       interval: 15s
       timeout: 10s
       retries: 10
+    restart: unless-stopped
+
+  activity-worker:
+    build: ./services/activity
+    command: ["npm", "run", "worker"]
+    environment:
+      <<: *common-env
+      ACTIVITY_MONGO_URI: mongodb://mongo:27017/activity_db
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-guest}:${RABBITMQ_PASS:-guest}@rabbitmq:5672
+    depends_on:
+      <<: *infra-ready
+      rabbitmq:
+        condition: service_healthy
     restart: unless-stopped
 
 volumes:

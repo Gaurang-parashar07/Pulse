@@ -11,6 +11,7 @@ const QUEUE = 'activity.song_played';
 const DLX = 'music.events.dlx';
 const DLQ = 'activity.song_played.dead';
 const NOW_PLAYING_TTL = 300; // seconds, "now playing" disappears if no new song arrives
+const SOCIAL_URL = process.env.SOCIAL_URL || 'http://social:3003';
 
 const redis = new Redis(process.env.REDIS_URL);
 
@@ -75,7 +76,7 @@ app.get('/health', (req, res) =>
 
 // What are my mutuals listening to? Reads only Redis, so it is fast.
 app.get('/api/activity/mutuals', requireAuth, wrap(async (req, res) => {
-  const r = await fetch(`${process.env.SOCIAL_URL}/api/social/mutuals`, {
+  const r = await fetch(`${SOCIAL_URL}/api/social/mutuals`, {
     headers: { authorization: req.headers.authorization },
   });
   if (!r.ok) return res.status(502).json({ error: 'social service unavailable' });
@@ -102,9 +103,9 @@ app.get('/api/activity/history/me', requireAuth, wrap(async (req, res) => {
 app.use(errorHandler);
 
 mongoose
-  .connect(process.env.MONGO_URI)
+  .connect(process.env.ACTIVITY_MONGO_URI || process.env.MONGO_URI)
   .then(() => {
-    startConsumer();
+    if (process.env.ACTIVITY_WORKER_ENABLED === 'true') startConsumer();
     app.listen(PORT, () => console.log(`activity listening on ${PORT} (${os.hostname()})`));
   })
   .catch((err) => { console.error('startup failed', err); process.exit(1); });

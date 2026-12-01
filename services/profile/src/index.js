@@ -6,6 +6,8 @@ const { requireAuth, wrap, errorHandler } = require('./middleware');
 
 const PORT = process.env.PORT || 3004;
 const redis = new Redis(process.env.REDIS_URL);
+const MUSIC_URL = process.env.MUSIC_URL || 'http://music:3002';
+const SOCIAL_URL = process.env.SOCIAL_URL || 'http://social:3003';
 
 const Profile = mongoose.model(
   'Profile',
@@ -44,7 +46,7 @@ const Playlist = mongoose.model(
 async function fetchTracks(ids, authHeader) {
   if (!ids.length) return [];
   try {
-    const r = await fetch(`${process.env.MUSIC_URL}/api/music/tracks?ids=${ids.join(',')}`, {
+    const r = await fetch(`${MUSIC_URL}/api/music/tracks?ids=${ids.join(',')}`, {
       headers: { authorization: authHeader || '' },
     });
     return r.ok ? await r.json() : [];
@@ -58,7 +60,7 @@ async function connectionCounts(userId, authHeader) {
   const cached = await redis.get(key);
   if (cached) return JSON.parse(cached);
   try {
-    const r = await fetch(`${process.env.SOCIAL_URL}/api/social/users/${userId}/counts`, {
+    const r = await fetch(`${SOCIAL_URL}/api/social/users/${userId}/counts`, {
       headers: { authorization: authHeader || '' },
     });
     if (!r.ok) return null;
@@ -178,6 +180,6 @@ app.get('/api/profile/:userId', requireAuth, wrap(async (req, res) => {
 app.use(errorHandler);
 
 mongoose
-  .connect(process.env.MONGO_URI)
+  .connect(process.env.PROFILE_MONGO_URI || process.env.MONGO_URI)
   .then(() => app.listen(PORT, () => console.log(`profile listening on ${PORT} (${os.hostname()})`)))
   .catch((err) => { console.error('startup failed', err); process.exit(1); });

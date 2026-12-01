@@ -74,6 +74,6 @@ app.get('/api/auth/me', requireAuth, wrap(async (req, res) => {
 app.use(errorHandler);
 
 mongoose
-  .connect(process.env.MONGO_URI)
+  .connect(process.env.AUTH_MONGO_URI || process.env.MONGO_URI)
   .then(() => app.listen(PORT, () => console.log(`auth listening on ${PORT} (${os.hostname()})`)))
   .catch((err) => { console.error('startup failed', err); process.exit(1); });

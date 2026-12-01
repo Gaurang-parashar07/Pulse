@@ -6,6 +6,8 @@ const express = require('express');
 const mongoose = require('mongoose');
 const multer = require('multer');
 const cloudinary = require('cloudinary').v2;
+const { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } = require('@aws-sdk/client-s3');
+const { Readable } = require('stream');
 const { requireAuth, wrap, errorHandler } = require('./middleware');
 
 if (process.env.CLOUD_NAME && process.env.API_KEY && process.env.API_SECRET) {
@@ -17,24 +19,47 @@ if (process.env.CLOUD_NAME && process.env.API_KEY && process.env.API_SECRET) {
 }
 
 const PORT = process.env.PORT || 3002;
+const SEARCH_URL = process.env.SEARCH_URL || 'http://search:3008';
 const AUDIO_DIR = process.env.AUDIO_DIR || '/data/audio';
 const MAX_UPLOAD_MB = parseInt(process.env.MAX_UPLOAD_MB, 10) || 20;
 const ALLOWED_EXT = new Set(['.mp3', '.m4a', '.wav', '.ogg', '.flac']);
 
+// R2 storage configuration
+const R2_ENABLED = !!(process.env.R2_ACCOUNT_ID && process.env.R2_ACCESS_KEY_ID && process.env.R2_SECRET_ACCESS_KEY && process.env.R2_BUCKET);
+const R2_PUBLIC_BASE_URL = process.env.R2_PUBLIC_BASE_URL;
+const r2 = R2_ENABLED
+  ? new S3Client({
+      region: 'auto',
+      endpoint: `https://${process.env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
+      credentials: {
+        accessKeyId: process.env.R2_ACCESS_KEY_ID,
+        secretAccessKey: process.env.R2_SECRET_ACCESS_KEY,
+      },
+    })
+  : null;
+
 // Every track in the app is uploaded by a user, so each one stores who posted it.
 const trackSchema = new mongoose.Schema(
   {
+    ownerId: { type: String, required: true, index: true },
     title: { type: String, required: true, trim: true, maxlength: 120 },
     artist: { type: String, required: true, trim: true, maxlength: 120 },
     album: { type: String, trim: true, maxlength: 120 },
     genre: { type: String, trim: true, default: '' }, // genre / type (e.g. DHH, love, gym)
     coverUrl: { type: String, trim: true, default: '' }, // Cloudinary cover image URL
     file: { type: String, required: true }, // generated file name inside AUDIO_DIR
+    storage: { type: String, enum: ['local', 'r2'], default: 'local' },
+    r2Key: { type: String, default: '' },
+    audioUrl: { type: String, default: '' },
     size: Number, // bytes
   },
   { timestamps: true, toJSON: { virtuals: true } }
 );
 trackSchema.virtual('streamUrl').get(function () {
+  if (this.audioUrl) return this.audioUrl;
+  if (this.storage === 'r2' && R2_PUBLIC_BASE_URL && this.r2Key) {
+    return `${R2_PUBLIC_BASE_URL.replace(/\/$/, '')}/${this.r2Key}`;
+  }
   return `/api/music/stream/${this.file}`;
 });
 const Track = mongoose.model('Track', trackSchema);
@@ -42,7 +67,7 @@ const Track = mongoose.model('Track', trackSchema);
 // ---- file upload (multipart/form-data, field name: "audio") ----
 fs.mkdirSync(AUDIO_DIR, { recursive: true });
 const upload = multer({
-  storage: multer.diskStorage({
+  storage: R2_ENABLED ? multer.memoryStorage() : multer.diskStorage({
     destination: AUDIO_DIR,
     // never trust the client's file name: use a random name and a whitelisted extension
     filename: (req, file, cb) =>
@@ -69,28 +94,59 @@ app.get('/health', (req, res) =>
 app.post('/api/music/tracks', requireAuth, upload.single('audio'), wrap(async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'audio file is required (form field "audio")' });
   const { title, artist, album, cover_url, type, genre } = req.body;
+  const extension = path.extname(req.file.originalname || '').toLowerCase();
+  const randomName = `${crypto.randomUUID()}${extension}`;
+  let r2Key = '';
+  let audioUrl = '';
+
   try {
+    if (R2_ENABLED) {
+      r2Key = `tracks/${randomName}`;
+      await r2.send(new PutObjectCommand({
+        Bucket: process.env.R2_BUCKET,
+        Key: r2Key,
+        Body: req.file.buffer,
+        ContentType: req.file.mimetype,
+        ContentLength: req.file.size,
+      }));
+      if (R2_PUBLIC_BASE_URL) {
+        audioUrl = `${R2_PUBLIC_BASE_URL.replace(/\/$/, '')}/${r2Key}`;
+      }
+    }
+
     const track = await Track.create({
+      ownerId: req.user.id,
       title,
       artist: artist || 'Unknown Artist',
       album: album || '',
       genre: type || genre || '',
       coverUrl: cover_url || '',
-      file: req.file.filename,
+      file: R2_ENABLED ? r2Key : req.file.filename,
+      storage: R2_ENABLED ? 'r2' : 'local',
+      r2Key,
+      audioUrl,
       size: req.file.size,
     });
 
     // Invalidate search service cache asynchronously
-    fetch(`${process.env.SEARCH_URL || 'http://search:3008'}/api/search/invalidate`, { method: 'POST' }).catch(() => {});
+    fetch(`${SEARCH_URL}/api/search/invalidate`, { method: 'POST' }).catch(() => {});
 
     res.status(201).json(track);
   } catch (err) {
-    await removeFile(req.file.filename); // do not leave an orphan file if validation failed
+    if (R2_ENABLED && r2Key) {
+      await r2.send(new DeleteObjectCommand({ Bucket: process.env.R2_BUCKET, Key: r2Key })).catch(() => {});
+    } else if (req.file.filename) {
+      await removeFile(req.file.filename);
+    }
     throw err;
   }
 }));
 
 // Browse songs. Filters: ?q=text  ?type=gym  ?genre=gym  ?ids=a,b,c
+app.get('/api/music/my-tracks', requireAuth, wrap(async (req, res) => {
+  res.json(await Track.find({ ownerId: req.user.id }).sort({ createdAt: -1 }).limit(100));
+}));
+
 app.get('/api/music/tracks', wrap(async (req, res) => {
   const filter = {};
   if (req.query.ids) {
@@ -108,14 +164,64 @@ app.get('/api/music/tracks', wrap(async (req, res) => {
   res.json(await Track.find(filter).sort({ createdAt: -1 }).limit(limit));
 }));
 
+app.get('/api/music/tracks/:id', wrap(async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ error: 'track not found' });
+  const track = await Track.findById(req.params.id);
+  if (!track) return res.status(404).json({ error: 'track not found' });
+  res.json(track);
+}));
 
-// Audio streaming. res.sendFile understands HTTP Range, so seeking in the player works.
-app.get('/api/music/stream/:file', (req, res) => {
-  const safeName = path.basename(req.params.file); // blocks ../ path traversal
+app.delete('/api/music/tracks/:id', requireAuth, wrap(async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ error: 'track not found' });
+  const track = await Track.findOne({ _id: req.params.id, ownerId: req.user.id });
+  if (!track) return res.status(404).json({ error: 'track not found' });
+
+  if (track.storage === 'r2' && track.r2Key) {
+    await r2.send(new DeleteObjectCommand({ Bucket: process.env.R2_BUCKET, Key: track.r2Key })).catch(() => {});
+  } else {
+    await removeFile(track.file);
+  }
+  await Track.deleteOne({ _id: track._id });
+  fetch(`${SEARCH_URL}/api/search/invalidate`, { method: 'POST' }).catch(() => {});
+  res.json({ deleted: String(track._id) });
+}));
+
+// Audio streaming. Local files use Range-aware sendFile. R2 files use GetObject or a public R2 URL.
+app.get('/api/music/stream/:file', wrap(async (req, res) => {
+  const safeName = path.basename(req.params.file);
+  const track = await Track.findOne({ $or: [{ file: safeName }, { r2Key: safeName }] });
+
+  if (track?.storage === 'r2' && track.r2Key) {
+    if (track.audioUrl) return res.redirect(302, track.audioUrl);
+    if (!r2) return res.status(404).json({ error: 'audio file not found' });
+
+    try {
+      const command = new GetObjectCommand({
+        Bucket: process.env.R2_BUCKET,
+        Key: track.r2Key,
+        Range: req.headers.range,
+      });
+      const object = await r2.send(command);
+      res.setHeader('Accept-Ranges', 'bytes');
+      if (object.ContentType) res.setHeader('Content-Type', object.ContentType);
+      if (object.ContentLength) res.setHeader('Content-Length', object.ContentLength);
+      if (object.ContentRange) {
+        res.setHeader('Content-Range', object.ContentRange);
+        res.status(206);
+      }
+      if (object.Body instanceof Readable) object.Body.pipe(res);
+      else if (object.Body) Readable.fromWeb(object.Body).pipe(res);
+      else res.status(404).json({ error: 'audio file not found' });
+    } catch {
+      res.status(404).json({ error: 'audio file not found' });
+    }
+    return;
+  }
+
   res.sendFile(path.join(AUDIO_DIR, safeName), (err) => {
     if (err && !res.headersSent) res.status(404).json({ error: 'audio file not found' });
   });
-});
+}));
 
 // upload errors -> clean JSON responses
 app.use((err, req, res, next) => {
@@ -130,6 +236,6 @@ app.use((err, req, res, next) => {
 app.use(errorHandler);
 
 mongoose
-  .connect(process.env.MONGO_URI)
+  .connect(process.env.MUSIC_MONGO_URI || process.env.MONGO_URI)
   .then(() => app.listen(PORT, () => console.log(`music listening on ${PORT} (${os.hostname()})`)))
   .catch((err) => { console.error('startup failed', err); process.exit(1); });

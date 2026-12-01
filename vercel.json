@@ -1,0 +1,135 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "services": {
+    "frontend": {
+      "root": "frontend",
+      "framework": "vite"
+    },
+    "activity": {
+      "root": "services/activity",
+      "framework": "express",
+      "entrypoint": "src/index.js",
+      "bindings": [
+        {
+          "type": "service",
+          "service": "social",
+          "format": "url",
+          "env": "SOCIAL_URL"
+        }
+      ]
+    },
+    "analytics": {
+      "root": "services/analytics",
+      "framework": "express",
+      "entrypoint": "src/index.js"
+    },
+    "auth": {
+      "root": "services/auth",
+      "framework": "express",
+      "entrypoint": "src/index.js"
+    },
+    "music": {
+      "root": "services/music",
+      "framework": "express",
+      "entrypoint": "src/index.js",
+      "bindings": [
+        {
+          "type": "service",
+          "service": "search",
+          "format": "url",
+          "env": "SEARCH_URL"
+        }
+      ]
+    },
+    "playback": {
+      "root": "services/playback",
+      "framework": "express",
+      "entrypoint": "src/index.js"
+    },
+    "profile": {
+      "root": "services/profile",
+      "framework": "express",
+      "entrypoint": "src/index.js",
+      "bindings": [
+        {
+          "type": "service",
+          "service": "music",
+          "format": "url",
+          "env": "MUSIC_URL"
+        },
+        {
+          "type": "service",
+          "service": "social",
+          "format": "url",
+          "env": "SOCIAL_URL"
+        }
+      ]
+    },
+    "search": {
+      "root": "services/search",
+      "framework": "express",
+      "entrypoint": "src/index.js"
+    },
+    "social": {
+      "root": "services/social",
+      "framework": "express",
+      "entrypoint": "src/index.js"
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/api/auth/(.*)",
+      "destination": {
+        "service": "auth"
+      }
+    },
+    {
+      "source": "/api/music/(.*)",
+      "destination": {
+        "service": "music"
+      }
+    },
+    {
+      "source": "/api/social/(.*)",
+      "destination": {
+        "service": "social"
+      }
+    },
+    {
+      "source": "/api/profile/(.*)",
+      "destination": {
+        "service": "profile"
+      }
+    },
+    {
+      "source": "/api/playback/(.*)",
+      "destination": {
+        "service": "playback"
+      }
+    },
+    {
+      "source": "/api/activity/(.*)",
+      "destination": {
+        "service": "activity"
+      }
+    },
+    {
+      "source": "/api/analytics/(.*)",
+      "destination": {
+        "service": "analytics"
+      }
+    },
+    {
+      "source": "/api/search/(.*)",
+      "destination": {
+        "service": "search"
+      }
+    },
+    {
+      "source": "/(.*)",
+      "destination": {
+        "service": "frontend"
+      }
+    }
+  ]
+}

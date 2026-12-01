@@ -6,7 +6,7 @@ const searchRoutes = require('./routes/searchRoutes');
 const redis = require('./lib/redis');
 
 const PORT = process.env.PORT || 3008;
-const MONGO_URI = process.env.MONGO_URI || 'mongodb://mongo:27017/music_db';
+const MONGO_URI = process.env.SEARCH_MONGO_URI || process.env.MONGO_URI || 'mongodb://mongo:27017/music_db';
 
 const app = express();
 app.use(express.json());
