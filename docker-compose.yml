@@ -1,0 +1,177 @@
+# Run from this folder:  docker compose up -d --build
+x-common-env: &common-env
+  NODE_ENV: production
+  JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+  REDIS_URL: redis://redis:6379
+
+x-infra-ready: &infra-ready
+  mongo:
+    condition: service_healthy
+  redis:
+    condition: service_healthy
+
+services:
+  # ---------- entry point ----------
+  gateway:
+    build:
+      context: .
+      dockerfile: gateway/Dockerfile
+    ports:
+      - "${GATEWAY_PORT:-8080}:80"
+    depends_on:
+      - auth
+      - music
+      - social
+      - profile
+      - playback
+      - activity
+      - analytics
+      - search
+    restart: unless-stopped
+
+  # ---------- microservices (each has its own Dockerfile) ----------
+  auth:
+    build: ./services/auth
+    environment:
+      <<: *common-env
+      MONGO_URI: mongodb://mongo:27017/auth_db
+    depends_on: *infra-ready
+    deploy:
+      replicas: ${AUTH_REPLICAS:-2}
+    restart: unless-stopped
+
+  music:
+    build: ./services/music
+    environment:
+      <<: *common-env
+      MONGO_URI: mongodb://mongo:27017/music_db
+      AUDIO_DIR: /data/audio
+      CLOUD_NAME: ${CLOUD_NAME}
+      API_KEY: ${API_KEY}
+      API_SECRET: ${API_SECRET}
+    volumes:
+      - music_audio:/data/audio
+    depends_on: *infra-ready
+    deploy:
+      replicas: ${MUSIC_REPLICAS:-2}
+    restart: unless-stopped
+
+  social:
+    build: ./services/social
+    environment:
+      <<: *common-env
+      MONGO_URI: mongodb://mongo:27017/social_db
+    depends_on: *infra-ready
+    deploy:
+      replicas: ${SOCIAL_REPLICAS:-2}
+    restart: unless-stopped
+
+  profile:
+    build: ./services/profile
+    environment:
+      <<: *common-env
+      MONGO_URI: mongodb://mongo:27017/profile_db
+      SOCIAL_URL: http://social:3003
+      MUSIC_URL: http://music:3002
+    depends_on: *infra-ready
+    deploy:
+      replicas: ${PROFILE_REPLICAS:-2}
+    restart: unless-stopped
+
+  playback:
+    build: ./services/playback
+    environment:
+      <<: *common-env
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-guest}:${RABBITMQ_PASS:-guest}@rabbitmq:5672
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    deploy:
+      replicas: ${PLAYBACK_REPLICAS:-2}
+    restart: unless-stopped
+
+  activity:
+    build: ./services/activity
+    environment:
+      <<: *common-env
+      MONGO_URI: mongodb://mongo:27017/activity_db
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-guest}:${RABBITMQ_PASS:-guest}@rabbitmq:5672
+      SOCIAL_URL: http://social:3003
+    depends_on:
+      <<: *infra-ready
+      rabbitmq:
+        condition: service_healthy
+    deploy:
+      replicas: ${ACTIVITY_REPLICAS:-2}
+    restart: unless-stopped
+
+  analytics:
+    build: ./services/analytics
+    environment:
+      <<: *common-env
+      MONGO_URI: mongodb://mongo:27017/analytics_db
+    depends_on: *infra-ready
+    deploy:
+      replicas: ${ANALYTICS_REPLICAS:-2}
+    restart: unless-stopped
+
+  search:
+    build: ./services/search
+    environment:
+      <<: *common-env
+      MONGO_URI: mongodb://mongo:27017/music_db
+      PORT: 3008
+    depends_on: *infra-ready
+    deploy:
+      replicas: ${SEARCH_REPLICAS:-2}
+    restart: unless-stopped
+
+  # ---------- infrastructure ----------
+  mongo:
+    image: mongo:7
+    volumes:
+      - mongo_data:/data/db
+    ports:
+      - "127.0.0.1:27017:27017" # for MongoDB Compass; remove in production
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-guest}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASS:-guest}
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    ports:
+      - "127.0.0.1:15672:15672" # management UI: http://localhost:15672
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  mongo_data:
+  redis_data:
+  rabbitmq_data:
+  music_audio:
