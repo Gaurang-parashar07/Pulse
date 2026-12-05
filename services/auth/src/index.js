@@ -7,7 +7,25 @@ const Redis = require('ioredis');
 const { requireAuth, wrap, errorHandler } = require('./middleware');
 
 const PORT = process.env.PORT || 3001;
-const redis = new Redis(process.env.REDIS_URL);
+const MONGO_URI = process.env.AUTH_MONGO_URI || process.env.MONGO_URI;
+
+const redis = process.env.REDIS_URL
+  ? new Redis(process.env.REDIS_URL, { maxRetriesPerRequest: 1, connectTimeout: 3000, lazyConnect: true })
+  : null;
+if (redis) redis.on('error', (err) => console.warn('auth redis error:', err.message));
+
+let dbPromise = null;
+async function connectDb() {
+  if (mongoose.connection.readyState === 1) return;
+  if (!MONGO_URI) throw new Error('AUTH_MONGO_URI or MONGO_URI is not configured');
+  if (!dbPromise) {
+    dbPromise = mongoose.connect(MONGO_URI).catch((err) => {
+      dbPromise = null;
+      throw err;
+    });
+  }
+  await dbPromise;
+}
 
 const User = mongoose.model(
   'User',
@@ -21,21 +39,45 @@ const User = mongoose.model(
   )
 );
 
-const signToken = (user) =>
-  jwt.sign({ id: user.id, username: user.username }, process.env.JWT_SECRET, { expiresIn: '1d' });
+const signToken = (user) => {
+  if (!process.env.JWT_SECRET) throw new Error('JWT_SECRET is not configured');
+  return jwt.sign({ id: user.id, username: user.username }, process.env.JWT_SECRET, { expiresIn: '1d' });
+};
 
-// Redis-based rate limit: max 10 login/signup attempts per IP per minute (shared by all instances)
+// Redis-based rate limit: max 10 login/signup attempts per IP per minute (degrades gracefully if Redis is unavailable)
 const attemptLimiter = wrap(async (req, res, next) => {
-  const key = `rl:auth:${req.ip}`;
-  const hits = await redis.incr(key);
-  if (hits === 1) await redis.expire(key, 60);
-  if (hits > 10) return res.status(429).json({ error: 'too many attempts, try again in a minute' });
+  if (!redis) return next();
+  try {
+    const key = `rl:auth:${req.ip}`;
+    const hits = await redis.incr(key);
+    if (hits === 1) await redis.expire(key, 60);
+    if (hits > 10) return res.status(429).json({ error: 'too many attempts, try again in a minute' });
+  } catch (err) {
+    console.warn('rate limit skipped (redis unavailable):', err.message);
+  }
   next();
 });
 
 const app = express();
-app.set('trust proxy', 1); // we are behind Nginx
+app.set('trust proxy', 1); // we are behind Nginx / Vercel edge
+app.use((req, res, next) => {
+  res.setHeader('Access-Control-Allow-Origin', req.headers.origin || '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
+  if (req.method === 'OPTIONS') return res.sendStatus(204);
+  next();
+});
 app.use(express.json());
+app.use(async (req, res, next) => {
+  if (req.path === '/health') return next();
+  try {
+    await connectDb();
+    next();
+  } catch (err) {
+    console.error('auth db error:', err.message);
+    res.status(503).json({ error: 'database unavailable', detail: err.message });
+  }
+});
 
 app.get('/health', (req, res) =>
   res.json({
@@ -73,7 +115,10 @@ app.get('/api/auth/me', requireAuth, wrap(async (req, res) => {
 
 app.use(errorHandler);
 
-mongoose
-  .connect(process.env.AUTH_MONGO_URI || process.env.MONGO_URI)
-  .then(() => app.listen(PORT, () => console.log(`auth listening on ${PORT} (${os.hostname()})`)))
-  .catch((err) => { console.error('startup failed', err); process.exit(1); });
+module.exports = app;
+
+if (require.main === module && !process.env.VERCEL) {
+  connectDb()
+    .then(() => app.listen(PORT, () => console.log(`auth listening on ${PORT} (${os.hostname()})`)))
+    .catch((err) => { console.error('startup failed', err); process.exit(1); });
+}

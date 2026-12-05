@@ -1,6 +1,14 @@
 const Track = require('../models/Track');
 const redis = require('../lib/redis');
 
+function resolveStreamUrl(t) {
+  if (t.audioUrl) return t.audioUrl;
+  if (t.storage === 'r2' && process.env.R2_PUBLIC_BASE_URL && t.r2Key) {
+    return `${process.env.R2_PUBLIC_BASE_URL.replace(/\/$/, '')}/${t.r2Key}`;
+  }
+  return `/api/music/stream/${t.file}`;
+}
+
 function escapeRegex(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -155,7 +163,7 @@ class SearchService {
         genre: t.genre || '',
         coverUrl: t.coverUrl || '',
         file: t.file,
-        streamUrl: `/api/music/stream/${t.file}`,
+        streamUrl: resolveStreamUrl(t),
       }));
 
     // Extract & rank matching artists dynamically
@@ -297,7 +305,7 @@ class SearchService {
       genre: t.genre || '',
       coverUrl: t.coverUrl || '',
       file: t.file,
-      streamUrl: `/api/music/stream/${t.file}`,
+      streamUrl: resolveStreamUrl(t),
       createdAt: t.createdAt,
     }));
 
@@ -459,7 +467,7 @@ class SearchService {
       album: t.album || '',
       genre: t.genre || '',
       coverUrl: t.coverUrl || '',
-      streamUrl: `/api/music/stream/${t.file}`,
+      streamUrl: resolveStreamUrl(t),
     }));
 
     // Popular artists: ranked by song catalog frequency

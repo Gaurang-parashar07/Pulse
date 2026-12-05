@@ -1,4 +1,5 @@
 const TOKEN_KEY = 'pulse_token';
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
 
 export function getToken() {
   return localStorage.getItem(TOKEN_KEY);
@@ -21,9 +22,10 @@ async function request(path, { method = 'GET', body, auth = true, headers = {}, 
     opts.headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(body);
   }
+  const url = path.startsWith('http') ? path : `${API_BASE}${path}`;
   let res;
   try {
-    res = await fetch(path, opts);
+    res = await fetch(url, opts);
   } catch (fetchErr) {
     if (fetchErr.name === 'AbortError') {
       throw fetchErr;
@@ -108,7 +110,9 @@ export const api = {
 
 export function streamUrl(track) {
   if (!track) return '';
-  if (track.streamUrl) return track.streamUrl;
-  if (track.file) return `/api/music/stream/${track.file}`;
+  if (track.streamUrl) {
+    return track.streamUrl.startsWith('/') ? `${API_BASE}${track.streamUrl}` : track.streamUrl;
+  }
+  if (track.file) return `${API_BASE}/api/music/stream/${track.file}`;
   return '';
 }

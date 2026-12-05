@@ -1,46 +1,48 @@
 const Redis = require('ioredis');
 
-const REDIS_URL = process.env.REDIS_URL || 'redis://redis:6379';
+const REDIS_URL = process.env.REDIS_URL || (process.env.VERCEL ? '' : 'redis://redis:6379');
 
 let redisClient = null;
 let isConnected = false;
 
-try {
-  redisClient = new Redis(REDIS_URL, {
-    maxRetriesPerRequest: 2,
-    enableReadyCheck: true,
-    lazyConnect: true,
-    reconnectOnError: () => true,
-    retryStrategy(times) {
-      const delay = Math.min(times * 150, 3000);
-      return delay;
-    },
-  });
+if (REDIS_URL) {
+  try {
+    redisClient = new Redis(REDIS_URL, {
+      maxRetriesPerRequest: 2,
+      enableReadyCheck: true,
+      lazyConnect: true,
+      reconnectOnError: () => true,
+      retryStrategy(times) {
+        if (process.env.VERCEL && times > 2) return null;
+        return Math.min(times * 150, 3000);
+      },
+    });
 
-  redisClient.on('connect', () => {
-    isConnected = true;
-    console.log('[search-service] Redis connected');
-  });
+    redisClient.on('connect', () => {
+      isConnected = true;
+      console.log('[search-service] Redis connected');
+    });
 
-  redisClient.on('ready', () => {
-    isConnected = true;
-  });
+    redisClient.on('ready', () => {
+      isConnected = true;
+    });
 
-  redisClient.on('error', (err) => {
-    isConnected = false;
-    console.warn('[search-service] Redis warning/error:', err.message);
-  });
+    redisClient.on('error', (err) => {
+      isConnected = false;
+      console.warn('[search-service] Redis warning/error:', err.message);
+    });
 
-  redisClient.on('close', () => {
-    isConnected = false;
-  });
+    redisClient.on('close', () => {
+      isConnected = false;
+    });
 
-  // Attempt non-blocking initial connection
-  redisClient.connect().catch((err) => {
-    console.warn('[search-service] Redis initial connect deferred:', err.message);
-  });
-} catch (e) {
-  console.warn('[search-service] Failed to initialize Redis client:', e.message);
+    // Attempt non-blocking initial connection
+    redisClient.connect().catch((err) => {
+      console.warn('[search-service] Redis initial connect deferred:', err.message);
+    });
+  } catch (e) {
+    console.warn('[search-service] Failed to initialize Redis client:', e.message);
+  }
 }
 
 const redisSafe = {

@@ -5,9 +5,27 @@ const Redis = require('ioredis');
 const { requireAuth, wrap, errorHandler } = require('./middleware');
 
 const PORT = process.env.PORT || 3004;
-const redis = new Redis(process.env.REDIS_URL);
-const MUSIC_URL = process.env.MUSIC_URL || 'http://music:3002';
-const SOCIAL_URL = process.env.SOCIAL_URL || 'http://social:3003';
+const MONGO_URI = process.env.PROFILE_MONGO_URI || process.env.MONGO_URI;
+const MUSIC_URL = (process.env.MUSIC_URL || 'http://music:3002').replace(/\/$/, '');
+const SOCIAL_URL = (process.env.SOCIAL_URL || 'http://social:3003').replace(/\/$/, '');
+
+const redis = process.env.REDIS_URL
+  ? new Redis(process.env.REDIS_URL, { maxRetriesPerRequest: 1, connectTimeout: 3000, lazyConnect: true })
+  : null;
+if (redis) redis.on('error', (err) => console.warn('profile redis error:', err.message));
+
+let dbPromise = null;
+async function connectDb() {
+  if (mongoose.connection.readyState === 1) return;
+  if (!MONGO_URI) throw new Error('PROFILE_MONGO_URI or MONGO_URI is not configured');
+  if (!dbPromise) {
+    dbPromise = mongoose.connect(MONGO_URI).catch((err) => {
+      dbPromise = null;
+      throw err;
+    });
+  }
+  await dbPromise;
+}
 
 const Profile = mongoose.model(
   'Profile',
@@ -42,7 +60,7 @@ const Playlist = mongoose.model(
   )
 );
 
-// ---- calls to other services (by Docker DNS name, never to their databases) ----
+// ---- calls to other services (Docker DNS locally or Vercel Service Bindings in prod) ----
 async function fetchTracks(ids, authHeader) {
   if (!ids.length) return [];
   try {
@@ -57,15 +75,19 @@ async function fetchTracks(ids, authHeader) {
 
 async function connectionCounts(userId, authHeader) {
   const key = `profile:counts:${userId}`;
-  const cached = await redis.get(key);
-  if (cached) return JSON.parse(cached);
+  if (redis) {
+    try {
+      const cached = await redis.get(key);
+      if (cached) return JSON.parse(cached);
+    } catch { /* ignore redis errors */ }
+  }
   try {
     const r = await fetch(`${SOCIAL_URL}/api/social/users/${userId}/counts`, {
       headers: { authorization: authHeader || '' },
     });
     if (!r.ok) return null;
     const counts = await r.json();
-    await redis.set(key, JSON.stringify(counts), 'EX', 60);
+    if (redis) await redis.set(key, JSON.stringify(counts), 'EX', 60).catch(() => {});
     return counts;
   } catch {
     return null; // Social is down: profile still loads, just without counts
@@ -79,7 +101,24 @@ const withTracks = (ids, tracks) => {
 };
 
 const app = express();
+app.use((req, res, next) => {
+  res.setHeader('Access-Control-Allow-Origin', req.headers.origin || '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
+  if (req.method === 'OPTIONS') return res.sendStatus(204);
+  next();
+});
 app.use(express.json());
+app.use(async (req, res, next) => {
+  if (req.path === '/health') return next();
+  try {
+    await connectDb();
+    next();
+  } catch (err) {
+    console.error('profile db error:', err.message);
+    res.status(503).json({ error: 'database unavailable', detail: err.message });
+  }
+});
 
 app.get('/health', (req, res) =>
   res.json({ status: 'ok', service: 'profile', instance: os.hostname(), db: mongoose.connection.readyState === 1 })
@@ -179,7 +218,10 @@ app.get('/api/profile/:userId', requireAuth, wrap(async (req, res) => {
 
 app.use(errorHandler);
 
-mongoose
-  .connect(process.env.PROFILE_MONGO_URI || process.env.MONGO_URI)
-  .then(() => app.listen(PORT, () => console.log(`profile listening on ${PORT} (${os.hostname()})`)))
-  .catch((err) => { console.error('startup failed', err); process.exit(1); });
+module.exports = app;
+
+if (require.main === module && !process.env.VERCEL) {
+  connectDb()
+    .then(() => app.listen(PORT, () => console.log(`profile listening on ${PORT} (${os.hostname()})`)))
+    .catch((err) => { console.error('startup failed', err); process.exit(1); });
+}

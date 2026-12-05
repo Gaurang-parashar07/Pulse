@@ -8,12 +8,19 @@ const trackSchema = new mongoose.Schema(
     genre: { type: String, trim: true, default: '' },
     coverUrl: { type: String, trim: true, default: '' },
     file: { type: String, required: true },
+    storage: { type: String, enum: ['local', 'r2'], default: 'local' },
+    r2Key: { type: String, default: '' },
+    audioUrl: { type: String, default: '' },
     size: Number,
   },
   { timestamps: true, toJSON: { virtuals: true } }
 );
 
 trackSchema.virtual('streamUrl').get(function () {
+  if (this.audioUrl) return this.audioUrl;
+  if (this.storage === 'r2' && process.env.R2_PUBLIC_BASE_URL && this.r2Key) {
+    return `${process.env.R2_PUBLIC_BASE_URL.replace(/\/$/, '')}/${this.r2Key}`;
+  }
   return `/api/music/stream/${this.file}`;
 });
 

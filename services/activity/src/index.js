@@ -6,14 +6,31 @@ const amqp = require('amqplib');
 const { requireAuth, wrap, errorHandler } = require('./middleware');
 
 const PORT = process.env.PORT || 3006;
+const MONGO_URI = process.env.ACTIVITY_MONGO_URI || process.env.MONGO_URI;
 const EXCHANGE = 'music.events';
 const QUEUE = 'activity.song_played';
 const DLX = 'music.events.dlx';
 const DLQ = 'activity.song_played.dead';
 const NOW_PLAYING_TTL = 300; // seconds, "now playing" disappears if no new song arrives
-const SOCIAL_URL = process.env.SOCIAL_URL || 'http://social:3003';
+const SOCIAL_URL = (process.env.SOCIAL_URL || 'http://social:3003').replace(/\/$/, '');
 
-const redis = new Redis(process.env.REDIS_URL);
+const redis = process.env.REDIS_URL
+  ? new Redis(process.env.REDIS_URL, { maxRetriesPerRequest: 1, connectTimeout: 3000, lazyConnect: true })
+  : null;
+if (redis) redis.on('error', (err) => console.warn('activity redis error:', err.message));
+
+let dbPromise = null;
+async function connectDb() {
+  if (mongoose.connection.readyState === 1) return;
+  if (!MONGO_URI) throw new Error('ACTIVITY_MONGO_URI or MONGO_URI is not configured');
+  if (!dbPromise) {
+    dbPromise = mongoose.connect(MONGO_URI).catch((err) => {
+      dbPromise = null;
+      throw err;
+    });
+  }
+  await dbPromise;
+}
 
 const History = mongoose.model(
   'History',
@@ -49,11 +66,13 @@ async function startConsumer() {
         const e = JSON.parse(msg.content.toString());
         const value = JSON.stringify({ trackId: e.trackId, playedAt: e.playedAt });
         await History.create({ userId: e.userId, trackId: e.trackId, playedAt: e.playedAt });
-        await redis
-          .multi()
-          .set(`nowplaying:${e.userId}`, value, 'EX', NOW_PLAYING_TTL)
-          .set(`lastplayed:${e.userId}`, value)
-          .exec();
+        if (redis) {
+          await redis
+            .multi()
+            .set(`nowplaying:${e.userId}`, value, 'EX', NOW_PLAYING_TTL)
+            .set(`lastplayed:${e.userId}`, value)
+            .exec();
+        }
         ch.ack(msg);
       } catch (err) {
         console.error('failed to process event, sending to dead-letter queue:', err.message);
@@ -68,7 +87,24 @@ async function startConsumer() {
 }
 
 const app = express();
+app.use((req, res, next) => {
+  res.setHeader('Access-Control-Allow-Origin', req.headers.origin || '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
+  if (req.method === 'OPTIONS') return res.sendStatus(204);
+  next();
+});
 app.use(express.json());
+app.use(async (req, res, next) => {
+  if (req.path === '/health') return next();
+  try {
+    await connectDb();
+    next();
+  } catch (err) {
+    console.error('activity db error:', err.message);
+    res.status(503).json({ error: 'database unavailable', detail: err.message });
+  }
+});
 
 app.get('/health', (req, res) =>
   res.json({ status: 'ok', service: 'activity', instance: os.hostname(), db: mongoose.connection.readyState === 1 })
@@ -82,18 +118,25 @@ app.get('/api/activity/mutuals', requireAuth, wrap(async (req, res) => {
   if (!r.ok) return res.status(502).json({ error: 'social service unavailable' });
   const { mutuals } = await r.json();
   if (!mutuals.length) return res.json([]);
+  if (!redis) {
+    return res.json(mutuals.map((userId) => ({ userId, nowPlaying: null, lastPlayed: null })));
+  }
 
-  const [now, last] = await Promise.all([
-    redis.mget(mutuals.map((id) => `nowplaying:${id}`)),
-    redis.mget(mutuals.map((id) => `lastplayed:${id}`)),
-  ]);
-  res.json(
-    mutuals.map((userId, i) => ({
-      userId,
-      nowPlaying: now[i] ? JSON.parse(now[i]) : null,
-      lastPlayed: last[i] ? JSON.parse(last[i]) : null,
-    }))
-  );
+  try {
+    const [now, last] = await Promise.all([
+      redis.mget(mutuals.map((id) => `nowplaying:${id}`)),
+      redis.mget(mutuals.map((id) => `lastplayed:${id}`)),
+    ]);
+    res.json(
+      mutuals.map((userId, i) => ({
+        userId,
+        nowPlaying: now[i] ? JSON.parse(now[i]) : null,
+        lastPlayed: last[i] ? JSON.parse(last[i]) : null,
+      }))
+    );
+  } catch {
+    res.json(mutuals.map((userId) => ({ userId, nowPlaying: null, lastPlayed: null })));
+  }
 }));
 
 app.get('/api/activity/history/me', requireAuth, wrap(async (req, res) => {
@@ -102,10 +145,13 @@ app.get('/api/activity/history/me', requireAuth, wrap(async (req, res) => {
 
 app.use(errorHandler);
 
-mongoose
-  .connect(process.env.ACTIVITY_MONGO_URI || process.env.MONGO_URI)
-  .then(() => {
-    if (process.env.ACTIVITY_WORKER_ENABLED === 'true') startConsumer();
-    app.listen(PORT, () => console.log(`activity listening on ${PORT} (${os.hostname()})`));
-  })
-  .catch((err) => { console.error('startup failed', err); process.exit(1); });
+module.exports = app;
+
+if (require.main === module && !process.env.VERCEL) {
+  connectDb()
+    .then(() => {
+      if (process.env.ACTIVITY_WORKER_ENABLED === 'true') startConsumer();
+      app.listen(PORT, () => console.log(`activity listening on ${PORT} (${os.hostname()})`));
+    })
+    .catch((err) => { console.error('startup failed', err); process.exit(1); });
+}
